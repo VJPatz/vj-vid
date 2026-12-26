@@ -1,32 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  clampDuration, keyframeCountFor, totalRenderFrames, sdTurboFileList,
-  totalDownloadBytes, LIMITS, MOTION, SDTURBO, rifeFileList, rifeDownloadBytes, RIFE,
+  clampDuration,
+  sdTurboFileList,
+  totalDownloadBytes,
+  SDTURBO,
+  rifeFileList,
+  rifeDownloadBytes,
+  RIFE,
 } from '../src/engine/registry.js';
 
-test('clampDuration enforces the 2..20s cap', () => {
-  assert.equal(clampDuration(0), LIMITS.MIN_SECONDS);
-  assert.equal(clampDuration(1), LIMITS.MIN_SECONDS);
-  assert.equal(clampDuration(8), 8);
-  assert.equal(clampDuration(20), 20);
-  assert.equal(clampDuration(999), 20);
-  assert.equal(clampDuration('abc'), LIMITS.DEFAULT_SECONDS);
+test('unsupported clip lengths are bounded', () => {
+  assert.deepEqual([0, 1, 2, 3, 20, NaN].map(clampDuration), [1, 1, 2, 3, 3, 2]);
 });
-
-test('keyframeCountFor stays within MIN..MAX and scales with length', () => {
-  const k2 = keyframeCountFor(2);
-  const k20 = keyframeCountFor(20);
-  assert.ok(k2 >= MOTION.MIN_KEYFRAMES && k2 <= MOTION.MAX_KEYFRAMES);
-  assert.ok(k20 >= MOTION.MIN_KEYFRAMES && k20 <= MOTION.MAX_KEYFRAMES);
-  assert.ok(k20 >= k2);
-});
-
-test('totalRenderFrames = seconds * fps within cap', () => {
-  assert.equal(totalRenderFrames(10), 10 * LIMITS.FPS);
-  assert.equal(totalRenderFrames(100), 20 * LIMITS.FPS); // capped
-});
-
 test('sdTurboFileList has exactly the three required graphs', () => {
   const files = sdTurboFileList();
   assert.equal(files.length, 3);

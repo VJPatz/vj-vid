@@ -1,320 +1,154 @@
-<div align="center">
+<h1 align="center">vj-vid</h1>
 
-# vj_vid
+<p align="center">
+  <strong>Sketch a shot, inspect the frames, and create a short motion study in your browser.</strong>
+</p>
 
-**Edge AI image & video generation — two diffusion/vision models running
-entirely client-side, in a browser tab, with zero backend.**
+<p align="center">
+  <a href="LICENSE"><img alt="Application licence MIT" src="https://img.shields.io/badge/code-MIT-ff9578"></a>
+  <img alt="Inference runs on your device" src="https://img.shields.io/badge/inference-on%20your%20device-176b43">
+  <img alt="SD-Turbo and RIFE" src="https://img.shields.io/badge/models-SD--Turbo%20%2B%20RIFE-35343e">
+</p>
 
-No server. No API keys. No inference cost. Every forward pass — text
-encoding, denoising, decoding, optical-flow interpolation, H.264 encoding —
-executes on the user's own GPU via WebGPU, or falls back to WASM.
+<p align="center">
+  <a href="#what-it-does">Features</a> &nbsp;|&nbsp;
+  <a href="#design">Design</a> &nbsp;|&nbsp;
+  <a href="#midpoint-evaluation">Evaluation</a> &nbsp;|&nbsp;
+  <a href="#run-locally">Run locally</a>
+</p>
 
-[**Try it live**](https://vjpatz.github.io/vj_vid/) · [Watch on YouTube](#) · [Architecture](#architecture) · [Why edge AI](#why-edge-ai) · [Contributing](#contributing) · [Disclaimer](#disclaimer)
+<!-- Add your published YouTube video here when available.
+<p align="center"><a href="https://youtu.be/VIDEO_ID"><img alt="Watch the vj-vid walkthrough" src="https://img.youtube.com/vi/VIDEO_ID/maxresdefault.jpg" width="820"></a></p>
+-->
 
-</div>
+![The Pages demo showing five illustrated keyframes and a full-size preview](docs/studio.png)
 
----
+vj-vid helps explore a visual idea before committing to a finished shot. Generate a concept frame, develop a few related poses, and inspect the result before rendering a clip. It suits rough storyboards, visual pitches and experiments with generative imaging.
 
-## What the tool is
+SD-Turbo generates the images. RIFE fills the gaps between them. Inference runs on your computer, and prompts and source images stay in the tab.
 
-Type a prompt. Get an image, or a short mp4 upto 20 seconds, generated on your own machine —
-nothing leaves the browser after the page first loads.
+## What it does
 
+- **Generate a still.** Turn a prompt into a 512 × 512 image with SD-Turbo in the local research build.
+- **Develop a shot.** Keep the opening frame and generate four related frames, with an optional final prompt.
+- **Review before rendering.** Inspect each frame at full size, save a PNG, or keep the first frame and try another variation.
+- **Export a motion study.** Render a two-second sequence at 12 fps using RIFE between adjacent frames.
+- **Connect two images.** Preview a midpoint and export a 1–3 second interpolation or dissolve.
+
+| Build | Available workflow |
+| --- | --- |
+| Local research | Prompt → still → five keyframes → clip, plus image transitions |
+| GitHub Pages | Five illustrated sample frames → clip, plus image transitions |
+
+The public sample is illustrated. Prompt generation is available locally because the pinned SD-Turbo weights carry non-commercial research and hosting restrictions.
+
+## Design
+
+```mermaid
+flowchart TD
+  A[Local prompt] --> B[Text encoder]
+  B --> C[Single-step UNet]
+  C --> D[VAE decoder]
+  D --> E[Review opening still]
+  E --> F[Reuse latent, embedding and noise]
+  G[Optional final prompt] --> F
+  F --> H[Four related SD-Turbo predictions]
+  H --> I[Review five frames]
+  J[Pages illustrations] --> I
+  I --> K[RIFE between adjacent frames]
+  I --> P[PNG]
+  L[Two user images] --> M[Square crop and midpoint review]
+  M --> N[RIFE or dissolve]
+  M --> P
+  K --> O[WebCodecs to MP4 or WebM]
+  N --> O
 ```
-prompt → SD-Turbo keyframes (WebGPU) → RIFE frame interpolation → mp4 (WebCodecs)
-```
 
-Two separate neural networks run in sequence, both entirely on-device:
+| Decision | Implementation and trade-off |
+| --- | --- |
+| Preserve the opening | [Generation](src/engine/still.js) retains the first pixels, text embedding, latent and noise seed in the tab. A second prompt triggers another text encoding. Otherwise the embedding is reused. |
+| Limit drift | [Sampling](src/engine/motion.js) rotates the initial Gaussian noise toward a second sample over 0.34 radians. Each latent gets a 23% contribution from the opening latent, tapering to zero for a directed ending. These are heuristic defaults. |
+| Preserve reviewed frames | [Scheduling](src/engine/transition.js) assigns the five sources to indices 0, 6, 12, 17 and 23. RIFE predicts 19 intermediate frames directly from neighboring sources. Lossy encoding can change pixels. |
+| Bound working memory | A [worker](src/engine/pipeline.js) runs one job at a time and terminates on completion, cancellation or timeout. Model sessions run sequentially. The [encoder](src/engine/video.js) accepts one frame at a time. The compressed clip remains in memory. |
+| Choose a transition | For two images, review the midpoint before full export. The app blocks identical pairs and suggests a dissolve for likely exposure changes. Large displacements and occlusions can cause RIFE artifacts. |
 
-1. **SD-Turbo** (distilled Stable Diffusion) turns text into image keyframes.
-2. **RIFE** (optical-flow frame interpolation) turns those keyframes into
-   smooth motion, synthesized frame-by-frame between two real model outputs.
+## Built with
 
-~2.5 GB of model weights download once and cache on-device. Every run after
-that is fully **offline**.
+| Component | Role |
+| --- | --- |
+| SD-Turbo | Single-step image generation |
+| RIFE 4.9 | Interpolation between source frames |
+| ONNX Runtime Web | WebGPU and WASM inference |
+| Web Workers | Job isolation and cancellation |
+| OPFS and Cache Storage | Persistent model storage where supported |
+| WebCodecs and Mediabunny | Frame encoding and MP4/WebM output |
+| JavaScript, Vite and CSS | Application and static deployment |
 
-## Try it live
+## Midpoint evaluation
 
-**[→ Open the deployed app](#)** — no install, nothing to run locally.
+Run `npm run dev`, open `/eval.html` on that server and select **Run evaluation**. The [harness](test/evaluate.js) supplies only the endpoints to inference. It compares each prediction to a separately rendered reference at 50% using whole-frame RGB mean absolute error in 8-bit levels. Lower is better.
 
-**How to use it**
+| Synthetic case at 256 px | RIFE | Dissolve |
+| --- | ---: | ---: |
+| Balloon moves 8 px horizontally | 0.520 | 1.339 |
+| Balloon moves 28 px | 0.823 | 2.167 |
+| Balloon moves 95 px | 2.365 | 3.771 |
+| Brightness change only | 4.058 | 0.252 |
 
-1. Open the page and type a prompt.
-2. Pick **Image** or **Video**, then hit Generate.
-3. Download the result as **PNG** (image) or **MP4** (video).
+Measured in headless Chromium with ONNX Runtime Web 1.17.1 on single-thread WASM. The first run used a local copy of the pinned model. These four cases share one illustrated background, which lowers whole-frame error. The test covers midpoint reconstruction only. It cannot establish real-world accuracy or smoothness across a clip. The harness reports per-job elapsed time including model preparation.
 
-The first run downloads the models, which takes a while. After that, the page 
-starts generating right away, even on later visits.
+## What it needs
 
-If you find this useful or interesting, a ⭐ on the repo helps it get seen —
-and PRs/forks are genuinely welcome, see [Contributing](#contributing).
+| Workflow | Model download | Browser requirement |
+| --- | --- | --- |
+| SD-Turbo with compact text encoder | About 2.10 GB | WebGPU in a browser worker |
+| SD-Turbo with original text encoder | About 2.51 GB | WebGPU in a browser worker |
+| RIFE interpolation | 21.5 MB | WebGPU or slower WASM fallback |
+| Dissolve | None | Canvas and WebCodecs for export |
 
-## Demo
+Allow roughly 20 MB more for runtime and tokenizer assets. Use current Chrome or Edge with hardware acceleration on HTTPS or localhost. Export requires H.264, VP9 or VP8 encoding through WebCodecs.
 
-[![Watch the demo](https://img.youtube.com/vi/VIDEO_ID/maxresdefault.jpg)](https://www.youtube.com/watch?v=VIDEO_ID)
+Weights download on demand and are cached when storage is available. Settings lists cached files and retained pixel buffers. Five square 512 px RGBA frames occupy 5 MiB before canvas, model and encoding overhead. Live GPU memory is unavailable through the app. WebGPU support and a 4–6 GB GPU do not guarantee enough free memory. The UNet alone needs a contiguous 1.73 GB weight buffer.
 
-*Click to watch on YouTube — walkthrough of image/video generation running
-entirely in-browser*
+## Privacy and storage
 
-## Why edge AI
+- Prompts, source images and results stay in tab memory. Save your work before closing or reloading.
+- Local model requests go to Hugging Face. The Pages build serves RIFE from the site itself. Hosts see connection metadata such as IP address and requested assets.
+- Model revisions are pinned and verified before inference, including cache reads. Cached weights still take time to read and prepare.
+- Settings can clear the model cache. Browsers may also evict cached files.
 
-Running inference in the browser is a fundamentally different engineering
-problem than calling an API, and that's the point of this project:
+More in [Security and privacy](SECURITY.md).
 
-- **No server means no server-side safety net.** Memory budgets, execution
-  provider availability, download reliability, browser sandbox limits — all
-  of it is the application's problem, not an ops team's.
-- **Two unrelated model architectures, one runtime.** A latent diffusion
-  UNet and an optical-flow CNN have different input conventions, different
-  tensor shapes, different numeric ranges — both had to run inside the same
-  `onnxruntime-web` session-management layer (`src/engine/ort.js`) without
-  either one leaking its assumptions into the other.
-- **Failure modes an API never exposes.** A model repo that only worked on
-  CUDA and silently rejected every WebGPU/WASM session. A WebGPU backend
-  that never registered because of a single wrong import path — the app
-  looked like it was trying WebGPU and falling back, when it was never
-  requesting WebGPU at all. A VAE decoder throwing a float16/float32
-  mismatch traced to a specific `onnxruntime-web` version's WebGPU execution
-  provider, not the model. These are the bugs you get building a runtime,
-  not calling one.
-- **Coherent motion from independent samples, with no video model.** There
-  is no text-to-video model here — RIFE is an interpolation model, not a
-  generator. Getting diffusion keyframes to read as one continuous scene
-  instead of a slideshow required designing a shared-noise latent drift +
-  anchor-blend scheme from scratch (`src/engine/motion.js`), so RIFE always
-  has two frames with enough underlying structure in common to interpolate
-  cleanly between.
+## Limits
 
-## The two models
+- SD-Turbo predicts individual images. Correlated noise and latent blending encourage continuity, but motion, identity and anatomy can drift.
+- RIFE can distort large displacements, occlusions and unrelated shots. A midpoint preview helps assess a two-image transition.
+- Generation and model loading can exhaust available memory. Cancelling terminates the worker, while model sessions run sequentially to limit overlap.
+- Full SD-Turbo inference on a physical 4–6 GB GPU remains unverified for this release.
 
-### SD-Turbo — image generation
+## Run locally
 
-A distilled, single-step version of Stable Diffusion 2.1. Where a normal
-diffusion model needs 20–50 UNet passes to denoise an image, SD-Turbo is
-trained to do it in one — which is what makes browser-side generation
-tractable at all. Each keyframe here is exactly one UNet evaluation.
-
-Pipeline: CLIP text encoder → UNet (single denoising step) → VAE decoder →
-RGBA. All three graphs run via `onnxruntime-web`, loaded and released one
-phase at a time so peak memory stays near the largest single graph (~1.9 GB)
-instead of the sum of all three (~2.5 GB).
-
-### RIFE — motion, without a video model
-
-RIFE (Real-Time Intermediate Flow Estimation) is an optical-flow model: given
-two images, it estimates how pixels moved between them and synthesizes a
-genuine in-between frame — not a crossfade, not a camera pan over static
-images, an actual interpolated frame built from estimated motion.
-
-This project uses it to turn independently-generated SD-Turbo keyframes into
-video. Because RIFE only produces the exact midpoint of a given pair, hitting
-an arbitrary frame count means recursively bisecting the gap between each
-pair of keyframes — the standard RIFE multi-frame recipe, implemented in
-`src/engine/video.js`.
-
-RIFE will not invent motion the keyframes don't already imply — it
-interpolates what's actually there, which is why the keyframes need to be
-visually close to begin with (see the anchor-blend design below).
-
-## What's borrowed vs. what's built
-
-| | |
-|---|---|
-| **Borrowed** | SD-Turbo weights ([Stability AI](https://huggingface.co/stabilityai/sd-turbo)), browser-ready ONNX export ([schmuell/sd-turbo-ort-web](https://huggingface.co/schmuell/sd-turbo-ort-web)), RIFE v4.9 weights ([edgetools/rife](https://huggingface.co/edgetools/rife)) |
-| **Built** | The browser inference runtime, the WebGPU→WASM execution pipeline shared across both models, the resumable weight-caching layer, the memory-budgeted session lifecycle, the latent-motion coherence system, the RIFE-based video assembly pipeline, and the debugging that got two different model classes to actually run reliably client-side |
-
-This is the engineering built *around* pretrained models. The skill on
-display isn't training SD-Turbo or RIFE; it's making two independently-built
-models run fast and reliably together under constraints an API call never
-exposes: no server, no control over the client's GPU, no control over the
-network.
-
-## Contributing
-
-Issues, forks, and PRs welcome — this is an active playground, not a
-closed/finished artifact. Useful starting points:
-
-- `src/engine/motion.js` / `registry.js` — the latent-motion coherence
-  system (anchor/drift tuning) is the most actively-evolving part of this
-  project; ideas on better coherence-vs-motion tradeoffs are especially welcome.
-- `src/engine/video.js` — RIFE interpolation and frame-tree assembly.
-- `npm run verify` before opening a PR — static import check + unit tests,
-  no GPU required.
-
-If this is useful to you, starring the repo helps others find it.
-
-## System requirements
-
-Everything runs on your own hardware, so how it operates depends on your machine.
-**Image generation works on almost anything. Video generation wants a deicated GPU.**
-
-| | What you need |
-|---|---|
-| **Browser** | Recent desktop Chrome or Edge (WebGPU + WebCodecs required) |
-| **RAM** | 8 GB recommended. Models load one phase at a time, so peak working memory stays around 2.5 GB |
-| **Disk** | ~3 GB free for the one-time model cache (stored in browser storage, not RAM) |
-| **GPU** | Integrated Graphics is enough for images. A dedicated GPU for video |
-
-### What to expect on your hardware
-
-| Your setup | Image | Video |
-|---|---|---|
-| **Everyday laptop, integrated graphics** | ✅ Works well | ⚠️ Not recommended. Slow, may stall the system |
-| **Entry-level dedicated GPU (e.g. RTX 3050)** | ✅ Fast | ✅ Works, but takes a while |
-| **Mid-range / high-end GPU** | ✅ Fast | ✅ Smooth, no system stalling |
-
-- **If the page stalls or freezes, just refresh.** Your cached models stay put,
-  so you can reload and try again without re-downloading anything. If a video
-  was too heavy for your GPU, try a shorter clip.
-
-### Good to know
-
-- **Integrated graphics share system RAM.** There's no separate video memory, so
-  close heavy tabs and apps before generating.
-- **Not sure what your machine can do?** Start with image mode. If it runs
-  comfortably, try a short video next.
-- **No WebGPU?** The app falls back to CPU (WASM). It still works, but expect
-  it to be much slower.
-- **First run only:** ~2.5 GB of model weights download once, then cache. Every
-  run after that is offline and starts instantly.
-
-
-## Quick start
+Install Node.js 22 or 24, then run from the project folder
 
 ```bash
-npm install     # also copies the ONNX runtime wasm into public/ort/
-npm run dev      # http://localhost:5173
+npm ci
+npm run dev
 ```
 
-Open in **desktop Chrome or Edge 121+** (WebGPU + WebCodecs required). First
-generation downloads ~2.5 GB of model weights — cached in OPFS afterward,
-and resumable if interrupted. Every run after that skips the download.
+Open the localhost URL printed by Vite. Choose **Generate still**, inspect the result, then **Develop shot**. Use **Keep first frame** to retry the variation or **Render with RIFE** to export.
 
-```bash
-npm run verify   # static check + unit tests — runs anywhere, no GPU/network
-npm run build    # static production bundle in dist/
-npm run preview  # serve the built bundle
-```
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Local research studio |
+| `npm run verify` | Module checks and unit tests |
+| `npm run build` | Build the local research version |
+| `npm run build:pages` | Build the public demo and stage verified RIFE weights |
+| `npm run preview` | Serve the last build locally |
 
-## Features
+**Deploy your own** — Place the project contents at the repository root, including `.github/`. Set **Settings → Pages → Source** to **GitHub Actions**, then push to `main`. The [workflow](.github/workflows/deploy.yml) verifies and builds before deployment. Both build commands write to `dist/`.
 
-- **Image mode** — single prompt → single image.
-- **Video mode** — multiple keyframes, 2–20s, 30fps, 512×512 → mp4.
-- **Deterministic generation** — same prompt + seed supposedly reproduces identical
-  output, on any machine.
-- **Instant downloads** — save any generated image as a PNG and video as an MP4, straight from the page.
-- **Download once, use anytime** — model weights stay cached in your browser, even after you close the tab and come back later. They're only removed if you clear the site's data yourself. Resumable if the first download is interrupted.
-- **Live progress** — percentage + bytes downloaded/total on first run,
-  per-keyframe progress during generation, for every phase of the pipeline.
+## Licence
 
-## Architecture
+Application code is [MIT](LICENSE). Models and libraries retain their own terms, listed in [Notices](public/NOTICE.txt). The pinned SD-Turbo weights use the [Stability AI Non-Commercial Research Community licence](public/licenses/SD-Turbo.txt), including production and hosting restrictions. RIFE uses MIT.
 
-```
-UI (src/ui/app.js)
-   │
-   ▼
-Pipeline (src/engine/pipeline.js)
-   │
-   ├─ DOWNLOAD       resumable weight fetch, OPFS/Cache/memory cache
-   ├─ ENCODE_TEXT     CLIP tokenize → text encoder (WASM)
-   ├─ KEYFRAMES       shared drifting noise → UNet (WebGPU, 1 step/frame)
-   ├─ DECODE          VAE decode → RGBA
-   ├─ RIFE_DOWNLOAD   RIFE weights (~22 MB)
-   └─ ENCODE_VIDEO    RIFE optical-flow interpolation → WebCodecs → mp4
-```
-
-Each model (text encoder, UNet, VAE decoder, RIFE) is loaded for its phase
-and released before the next, so peak memory stays near the single largest
-graph instead of the sum of all of them.
-
-**Keyframes are sampled independently, not chained.** Each is one SD-Turbo
-step from a shared base noise field that slowly drifts across the clip
-(camera motion), with every frame's prediction anchor-blended toward the
-*previous* frame's prediction to hold scene identity — a chain, not a
-hub-and-spoke, so motion compounds forward instead of every frame reading as
-"frame 0 with distortion." Anchor strength and drift amount are ramped
-across the clip (strong lock at the start, loosening by the end), tunable
-without a rebuild via URL params. This sidesteps the drift/collapse that
-naive img2img chaining causes on a distilled single-step model — and it's
-what gives RIFE two frames coherent enough to interpolate between cleanly.
-
-### Project layout
-
-```
-src/
-  core/       errors, logging, seeded RNG, event emitter  (framework-free)
-  engine/
-    capability.js  WebGPU / WebCodecs / storage probe
-    cache.js       resumable OPFS / Cache API / memory weight cache
-    ort.js         shared ONNX Runtime loader (WebGPU → WASM fallback)
-    registry.js    pinned model config + product limits
-    tokenizer.js   CLIP tokenizer
-    scheduler.js   diffusion math — pure, unit-tested
-    motion.js      latent drift / slerp / anchor blend — pure, unit-tested
-    prompt.js      prompt scheduling — pure, unit-tested
-    sdturbo.js     SD-Turbo ONNX graphs + per-phase memory discipline
-    rife.js        RIFE wrapper
-    video.js       RIFE interpolation → WebCodecs mp4 assembly
-    pipeline.js    orchestrator: prompt → image / video
-  ui/         framework-free DOM controller
-  styles/     one stylesheet, light + dark
-scripts/      postinstall ORT asset copy, static import/syntax check
-test/         unit tests (node --test)
-```
-
-## Model details
-
-| | |
-|---|---|
-| Keyframes | SD-Turbo (SD2.1-distilled, single-step), fp32 ONNX graph I/O |
-| Text encoder | OpenCLIP-ViT-H, hidden size 1024, 77-token context |
-| Tokenizer | `openai/clip-vit-large-patch14` (byte-identical CLIP BPE vocab) |
-| VAE | scale 0.18215, 4-channel 64×64 latents, decoder only |
-| Motion | RIFE v4.9, optical-flow frame interpolation, ~22 MB |
-| Runtime | onnxruntime-web 1.17.1 (exact pin), WebGPU with WASM fallback, single-threaded |
-
-## Testing
-
-```bash
-npm run verify
-```
-
-Runs a static import/syntax gate (every module parses, every relative import
-resolves to a real export — catches the renamed-symbol class of bug before
-it ever reaches a browser) plus unit tests covering the diffusion scheduler
-math, latent motion, prompt scheduling, and RIFE frame-tree interpolation —
-all pure functions, testable without a GPU.
-
-## Deploying
-
-```bash
-npm run build
-```
-
-Outputs a static bundle to `dist/`. Host it anywhere — no special headers
-required. A GitHub Actions workflow (`.github/workflows/deploy.yml`) deploys
-to GitHub Pages on push to `main`.
-
-## Disclaimer
-
-This project is a technical demonstration of client-side generative AI. It
-provides no content moderation, filtering, or output review of any kind —
-by design, since there is no server in the loop to add one.
-
-Outputs are generated entirely by third-party models (SD-Turbo, RIFE)
-running on the end user's own device, from whatever prompt they supply. The
-author(s) of this repository do not control, endorse, monitor, or take
-responsibility for any content generated through it. Users are solely
-responsible for the prompts they submit and the outputs they produce, share,
-or use, and for ensuring that use complies with applicable law and with the
-underlying models' own licenses and usage policies (see [License](#license)).
-
-This software is provided "as is," without warranty of any kind — see
-[LICENSE](LICENSE).
-
-## License
-
-App code is MIT — see [LICENSE](LICENSE). The AI models it downloads at
-runtime carry their own licenses (SD-Turbo is non-commercial; RIFE is MIT) —
-see LICENSE for details. You are responsible for complying with those terms
-when running the app.
+Built by Vijay P

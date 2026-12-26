@@ -1,27 +1,27 @@
 import { defineConfig } from 'vite';
-
-// Static single-origin app, no SSR/API — serves from dist/ on any host.
-// No COOP/COEP: would unlock multi-threaded WASM but breaks cross-origin
-// weight loading from HF. ORT is pinned single-threaded instead (ort.js).
 export default defineConfig({
   base: './',
-  build: {
-    target: 'es2022',
-    chunkSizeWarningLimit: 4096, // ORT wasm + tokenizer are large by design
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          ort: ['onnxruntime-web'],
-          transformers: ['@huggingface/transformers'],
-        },
+  plugins: [
+    {
+      name: 'studio-document-policy',
+      apply: 'build',
+      transformIndexHtml() {
+        return [
+          {
+            tag: 'meta',
+            attrs: {
+              'http-equiv': 'Content-Security-Policy',
+              content:
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.huggingface.co https://*.hf.co; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'",
+            },
+            injectTo: 'head-prepend',
+          },
+        ];
       },
     },
-  },
-  optimizeDeps: {
-    exclude: ['onnxruntime-web'], // ships prebuilt wasm; let the runtime loader control paths
-  },
-  server: {
-    port: 5173,
-    host: true,
-  },
+  ],
+  worker: { format: 'es' },
+  build: { target: 'es2022', chunkSizeWarningLimit: 1000 },
+  // Tokenizers uses callable objects without Function.prototype.call. Keep native optional calls.
+  optimizeDeps: { exclude: ['onnxruntime-web', '@huggingface/tokenizers'] },
 });

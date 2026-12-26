@@ -1,61 +1,45 @@
-/**
- * CLIP text tokenizer, via @huggingface/transformers.
- * Loads openai/clip-vit-large-patch14, not sd-turbo's own tokenizer/ (legacy
- * vocab.json+merges.txt format, unloadable by transformers.js). Safe
- * substitute: OpenCLIP-ViT-H's BPE vocab/merges are byte-identical to
- * OpenAI CLIP's — only the model weights differ, not the tokenizer.
- * Needs both input_ids AND attention_mask — WebGPU's Attention kernel
- * throws on a padded sequence without the mask.
- */
-
-import { CODES, asSMError } from '../core/errors.js';
-import { logger } from '../core/log.js';
+import { verifyBytes } from './integrity.js';
+import { Tokenizer } from '@huggingface/tokenizers';
 import { SDTURBO } from './registry.js';
-
-let tokenizerPromise = null;
-
-export function loadTokenizer(repo = SDTURBO.tokenizerRepo) {
-  if (!tokenizerPromise) {
-    tokenizerPromise = (async () => {
-      let T;
-      try {
-        T = await import('@huggingface/transformers');
-      } catch (err) {
-        throw asSMError(err, CODES.E_TOKENIZER_FAILED, 'Could not load the tokenizer library.', {
-          action: 'Run `npm install` and reload.',
-        });
-      }
-      // Only the tokenizer.json is fetched (a few hundred KB), not model weights.
-      try {
-        T.env.allowLocalModels = false;
-        const tok = await T.AutoTokenizer.from_pretrained(repo);
-        logger.child('tokenizer').info('ready', { repo });
-        return tok;
-      } catch (err) {
-        throw asSMError(err, CODES.E_TOKENIZER_FAILED, 'Could not load the CLIP tokenizer.', {
-          action: 'Check your connection on first run — the tokenizer is a small one-time download.',
-          detail: { repo },
-        });
-      }
-    })();
+const base =
+  'https://huggingface.co/' + SDTURBO.tokenizerRepo + '/resolve/32bd64288804d66eefd0ccbe215aa642df71cc41/';
+export const tokenizerCache = 'vj_vid-clip-v2';
+async function getJson(name) {
+  const url = base + name + '.json';
+  let cache, hit;
+  try {
+    cache = await caches.open(tokenizerCache);
+    hit = await cache.match(url);
+  } catch {}
+  if (hit) {
+    try {
+      const bytes = new Uint8Array(await hit.arrayBuffer());
+      verifyBytes(name, bytes);
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      await cache.delete(url);
+    }
   }
-  return tokenizerPromise;
+  const response = await fetch(url);
+  if (!response.ok) throw Error('Tokenizer unavailable. Check your connection and try again.');
+  const raw = new Uint8Array(await response.arrayBuffer());
+  verifyBytes(name, raw);
+  const json = JSON.parse(new TextDecoder().decode(raw));
+  try {
+    await cache?.put(url, new Response(raw));
+  } catch {}
+  return json;
 }
-
-/** Tokenize to fixed length with padding + truncation. */
-export async function tokenize(text, { maxTokens = SDTURBO.pipeline.maxTokens } = {}) {
-  const tok = await loadTokenizer();
-  const out = tok(text ?? '', { padding: 'max_length', max_length: maxTokens, truncation: true, return_tensor: false });
-  const ids = normalize(out.input_ids, maxTokens);
-  const mask = normalize(out.attention_mask ?? ids.map((v) => (v === 0 ? 0 : 1)), maxTokens);
-  return { inputIds: ids, attentionMask: mask };
-}
-
-function normalize(arr, maxTokens) {
-  // transformers.js can return a nested [ [...] ] for a single string; flatten.
-  let a = Array.isArray(arr?.[0]) ? arr[0] : arr;
-  a = Array.from(a, (v) => Number(v));
-  if (a.length > maxTokens) a = a.slice(0, maxTokens);
-  while (a.length < maxTokens) a.push(0);
-  return a;
+export async function encodePrompts(prompts) {
+  const tokenizer = new Tokenizer(...(await Promise.all(['tokenizer', 'tokenizer_config'].map(getJson))));
+  return prompts.map((text) => {
+    const { ids } = tokenizer.encode(text.trim().replace(/\s+/g, ' '));
+    if (ids[0] !== 49406 || ids.at(-1) !== 49407) throw Error('Unexpected CLIP token format.');
+    if (ids.length > 77)
+      throw Error('Prompt is too long for SD-Turbo. Shorten it by about ' + (ids.length - 77) + ' tokens.');
+    return {
+      inputIds: ids.concat(Array(77 - ids.length).fill(0)),
+      attentionMask: Array.from({ length: 77 }, (_, i) => Number(i < ids.length)),
+    };
+  });
 }

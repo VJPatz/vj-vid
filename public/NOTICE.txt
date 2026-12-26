@@ -1,0 +1,22 @@
+vj-vid 4.0.0
+Application code — MIT, see licenses/vj_vid.txt.
+Model files are downloaded separately at runtime. The Pages build serves a verified
+copy of RIFE under its MIT license. The source ZIP omits all weights.
+
+This Stability AI Model is licensed under the Stability AI Non-Commercial Research Community License, Copyright (c) Stability AI Ltd. All Rights Reserved.
+
+SD-Turbo ONNX and the optional alternative text encoder both supply the
+same agreement, reproduced in licenses/SD-Turbo.txt. See section 1 for
+non-commercial research, production, redistribution and hosting restrictions.
+https://huggingface.co/schmuell/sd-turbo-ort-web/tree/ace89b7d2cd849f9a73914cdbb8a3ea60c853dd1
+https://huggingface.co/vikasghodke/quietchip-sd-turbo-q4f16-onnx/tree/726978b5ac72213564926ca3b9c19a159ad7d252
+For licensing questions contact https://stability.ai/contact
+
+RIFE 4.9 — MIT, see licenses/RIFE.txt.
+https://huggingface.co/edgetools/rife/tree/321b593c5f36c26f5b08fa2838dcf5eece382fa0
+Tokenizer data — OpenAI CLIP
+https://huggingface.co/openai/clip-vit-large-patch14/tree/32bd64288804d66eefd0ccbe215aa642df71cc41
+
+Runtime and UI libraries — licenses/dependencies.txt and licenses/onnxruntime.txt
+Mediabunny 1.66.8 is distributed under MPL 2.0. Original source is available at
+https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz

@@ -1,16 +1,16 @@
+import { verifyBytes } from './integrity.js';
 /**
- * Weight cache — resumable downloads + offline-after-first-run.
+ * Weight cache — on-demand downloads + persistent cache.
  * Backends: OPFS (resumable) > Cache API (resume-on-restart only) > memory (session-only).
- * A `.meta` sidecar tracks completion + ETag/length so a stale partial is discarded, not spliced.
+ * A `.meta` sidecar tracks completion + pinned URL/length so a stale partial is discarded, not spliced.
  */
 
-import { CODES, SMError, asSMError, throwIfAborted } from '../core/errors.js';
+import { CODES, SMError, throwIfAborted } from '../core/errors.js';
 import { logger } from '../core/log.js';
 
 const DIR = 'vj_vid-weights';
 const CACHE = 'vj_vid-weights-v1';
 const META = '.meta.json';
-const CHUNK = 8 * 1024 * 1024;
 
 export const BACKEND = Object.freeze({ OPFS: 'opfs', CACHE: 'cache', MEMORY: 'memory' });
 
@@ -23,8 +23,12 @@ export class WeightCache {
     this._log = logger.child('cache');
   }
 
-  get canResume() { return this.backend === BACKEND.OPFS; }
-  get persistent() { return this.backend !== BACKEND.MEMORY; }
+  get canResume() {
+    return this.backend === BACKEND.OPFS;
+  }
+  get persistent() {
+    return this.backend !== BACKEND.MEMORY;
+  }
 
   static async open() {
     try {
@@ -42,7 +46,8 @@ export class WeightCache {
       logger.child('cache').warn('OPFS unavailable', { error: String(err?.message ?? err) });
     }
     try {
-      if (typeof caches !== 'undefined') return new WeightCache(BACKEND.CACHE, { cache: await caches.open(CACHE) });
+      if (typeof caches !== 'undefined')
+        return new WeightCache(BACKEND.CACHE, { cache: await caches.open(CACHE) });
     } catch (err) {
       logger.child('cache').warn('Cache API unavailable', { error: String(err?.message ?? err) });
     }
@@ -75,35 +80,49 @@ export class WeightCache {
     return bytes;
   }
 
-  /** Fetch across candidate URLs (first to answer wins), using/updating the cache, resuming where supported. */
+  /** Read the pinned file, resuming a partial transfer where supported. */
   async fetchWithCache({ urls, key, approxBytes = 0, onProgress = null, signal = null }) {
     throwIfAborted(signal);
+    const verify = async (data) => {
+      try {
+        verifyBytes(key, data, onProgress);
+      } catch (error) {
+        await this.delete(key);
+        throw error;
+      }
+    };
+    const meta = await this._readMeta(key);
+    if (meta?.complete && meta.totalBytes !== approxBytes) await this.delete(key);
+    if (meta?.complete) onProgress?.({ key, phase: 'reading', fraction: 0, loaded: 0, total: approxBytes });
     const cached = await this.get(key);
-    if (cached) {
-      onProgress?.({ key, phase: 'cached', loaded: cached.byteLength, total: cached.byteLength, fraction: 1 });
+    if (cached && (!approxBytes || cached.byteLength === approxBytes)) {
+      await verify(cached);
+      onProgress?.({
+        key,
+        phase: 'cached',
+        loaded: cached.byteLength,
+        total: cached.byteLength,
+        fraction: 1,
+      });
       return cached;
     }
 
-    const { url, head } = await this._pickUrl(urls, signal);
-    const total = head.contentLength ?? approxBytes ?? 0;
-
-    let startAt = 0;
-    if (this.canResume) {
-      const meta = await this._readMeta(key);
-      if (meta && !meta.complete) {
-        const same = (!meta.etag || !head.etag || meta.etag === head.etag) &&
-          (!meta.totalBytes || !head.contentLength || meta.totalBytes === head.contentLength);
-        if (same && head.acceptsRanges) {
-          startAt = await this._dataLength(key);
-          if (startAt > 0) this._log.info('resuming', { key, from: startAt });
-        } else {
-          await this.delete(key);
-        }
-      }
+    const [url] = urls;
+    const total = approxBytes;
+    if (!total) throw Error('Model size missing from registry.');
+    const bytes = await this._download({ url, key, total, onProgress, signal });
+    if ((total && bytes.length !== total) || looksLikeHtml(bytes)) {
+      await this.delete(key);
+      throw new SMError(CODES.E_SIZE_MISMATCH, 'Unexpected model content. Try again.');
     }
+    await verify(bytes);
+    await this._writeMeta(key, {
+      complete: true,
+      totalBytes: bytes.byteLength,
 
-    const bytes = await this._download({ url, key, total, head, startAt, onProgress, signal });
-    await this._writeMeta(key, { complete: true, totalBytes: bytes.byteLength, etag: head.etag ?? null, url, at: Date.now() });
+      url,
+      at: Date.now(),
+    });
     onProgress?.({ key, phase: 'complete', loaded: bytes.byteLength, total: bytes.byteLength, fraction: 1 });
     return bytes;
   }
@@ -140,8 +159,8 @@ export class WeightCache {
         for (const req of await this._cache.keys()) {
           const key = dec(decodeURIComponent(new URL(req.url).pathname.replace(/^\//, '')));
           if (key.endsWith(META)) continue;
-          const res = await this._cache.match(req);
-          out.push({ key, bytes: res ? (await res.arrayBuffer()).byteLength : 0, complete: true });
+          const meta = await this._readMeta(key);
+          out.push({ key, bytes: meta?.totalBytes || 0, complete: Boolean(meta?.complete) });
         }
       } else {
         for (const [key, val] of this._mem) {
@@ -185,131 +204,103 @@ export class WeightCache {
 
   /* ---------------------------------------------------------------- */
 
-  async _pickUrl(urls, signal) {
-    let lastHead = null;
-    for (const url of urls) {
-      const head = await this._probe(url, signal);
-      if (head.ok || head.status === 0) return { url, head }; // 0 = HEAD blocked, GET may still work
-      lastHead = head;
-    }
-    throw new SMError(CODES.E_HTTP_STATUS, `No candidate URL for this file responded (last status ${lastHead?.status}).`, {
-      action: 'The model repository layout may have changed. Set a working base URL in Settings → Model source.',
-      detail: { urls },
-    });
-  }
-
-  async _probe(url, signal) {
-    try {
-      const res = await fetch(url, { method: 'HEAD', signal: signal ?? undefined, redirect: 'follow' });
-      if (res.ok) {
-        const len = Number(res.headers.get('content-length'));
-        return {
-          ok: true, status: res.status,
-          contentLength: Number.isFinite(len) && len > 0 ? len : null,
-          etag: res.headers.get('etag'),
-          acceptsRanges: (res.headers.get('accept-ranges') ?? '').toLowerCase().includes('bytes'),
-        };
-      }
-      return { ok: false, status: res.status, contentLength: null, etag: null, acceptsRanges: false };
-    } catch {
-      return { ok: false, status: 0, contentLength: null, etag: null, acceptsRanges: false };
-    }
-  }
-
-  async _download({ url, key, total, head, startAt, onProgress, signal }) {
+  // Stream a single request to disk. A new job can resume a partial file
+  // against the same pinned revision. Range ignored means restart from zero.
+  async _download({ url, key, total, onProgress, signal }) {
     const started = Date.now();
-    const useRange = this.canResume && head.acceptsRanges && total > CHUNK;
-    if (!useRange) {
-      const bytes = await this._stream({ url, key, total, onProgress, signal, started });
-      await this._writeData(key, bytes);
-      return bytes;
-    }
-    // Chunked Range into OPFS — peak memory is one chunk, not the whole file.
-    let offset = startAt;
-    const handle = await this._dir.getFileHandle(enc(key), { create: true });
-    while (offset < total) {
-      throwIfAborted(signal);
-      const end = Math.min(offset + CHUNK, total) - 1;
-      let res;
-      try {
-        res = await fetch(url, { headers: { Range: `bytes=${offset}-${end}` }, signal: signal ?? undefined, redirect: 'follow' });
-      } catch (err) {
-        throw asSMError(err, CODES.E_NETWORK_FAILED, `Download of "${key}" failed.`, {
-          action: 'Check your connection and press Generate again — it resumes where it stopped.',
-        });
-      }
-      if (res.status !== 206 && res.status !== 200) {
-        throw new SMError(CODES.E_HTTP_STATUS, `Unexpected status ${res.status} downloading "${key}".`, {
-          action: 'Try again shortly. The host may be rate-limiting, or the file moved.',
-        });
-      }
-      const chunk = new Uint8Array(await res.arrayBuffer());
-      const w = await handle.createWritable({ keepExistingData: true });
-      await w.write({ type: 'write', position: offset, data: chunk });
-      await w.close();
-      offset += chunk.byteLength;
-      await this._writeMeta(key, { complete: false, totalBytes: total, downloaded: offset, etag: head.etag ?? null, url, at: Date.now() });
-      emit(onProgress, { key, phase: 'downloading', loaded: offset, total, started });
-      if (res.status === 200 && chunk.byteLength >= total) break; // server ignored Range header
-      if (chunk.byteLength === 0) throw new SMError(CODES.E_NETWORK_FAILED, `Download of "${key}" stalled.`, { action: 'Try again — it resumes.' });
-    }
-    const bytes = await this._readData(key);
-    if (!bytes) throw new SMError(CODES.E_STORAGE_UNAVAILABLE, `Could not read back "${key}".`, { action: 'Free disk space and try again.' });
-    return bytes;
-  }
-
-  async _stream({ url, key, total, onProgress, signal, started }) {
+    const handle = this.canResume ? await this._dir.getFileHandle(enc(key), { create: true }) : null;
+    const direct = typeof handle?.createSyncAccessHandle === 'function';
+    const meta = await this._readMeta(key);
+    let offset =
+      direct && !meta?.complete && meta?.url === url && meta.totalBytes === total
+        ? (await handle.getFile()).size
+        : 0;
+    if (offset >= total) offset = 0;
+    const request = (start) =>
+      fetch(url, { headers: start ? { Range: 'bytes=' + start + '-' } : {}, signal: signal ?? undefined });
     let res;
     try {
-      res = await fetch(url, { signal: signal ?? undefined, redirect: 'follow' });
-    } catch (err) {
-      throw asSMError(err, CODES.E_NETWORK_FAILED, `Download of "${key}" failed.`, { action: 'Check your connection and try again.' });
+      res = await request(offset);
+      // Some CORS configurations hide Content-Range. Restart instead of
+      // appending unverifiable bytes or leaving a permanently stuck partial.
+      if (
+        offset &&
+        ([400, 403, 416].includes(res.status) || (res.status === 206 && !res.headers.get('content-range')))
+      ) {
+        await res.body?.cancel();
+        offset = 0;
+        res = await request(0);
+      }
+    } catch {
+      throw Error('Model download failed. Check your connection and try again.');
     }
-    if (!res.ok) {
-      throw new SMError(CODES.E_HTTP_STATUS, `Unexpected status ${res.status} downloading "${key}".`, {
-        action: res.status === 404 ? 'Set a working base URL in Settings → Model source.' : 'Try again shortly.',
-      });
-    }
-    const declared = Number(res.headers.get('content-length'));
-    const expected = Number.isFinite(declared) && declared > 0 ? declared : total;
-    if (!res.body) {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      emit(onProgress, { key, phase: 'downloading', loaded: buf.byteLength, total: buf.byteLength, started });
-      return buf;
+    if (res.status === 200) offset = 0;
+    else if (res.status === 206) {
+      const range = res.headers.get('content-range');
+      if (range !== 'bytes ' + offset + '-' + (total - 1) + '/' + total) {
+        await res.body?.cancel();
+        throw Error('Unexpected byte range from model host.');
+      }
+    } else throw Error('Model host returned HTTP ' + res.status + '. Try again later.');
+    const length = Number(res.headers.get('content-length'));
+    if (
+      (length && length !== total - offset) ||
+      !res.body ||
+      res.headers.get('content-type')?.includes('text/html')
+    ) {
+      await res.body?.cancel();
+      throw Error('Unexpected model response. Please retry.');
     }
     const reader = res.body.getReader();
-    const chunks = [];
-    let loaded = 0;
+    const writer = direct ? await handle.createSyncAccessHandle() : null;
+    let buffer;
     try {
+      if (writer) {
+        writer.truncate(offset);
+        await this._writeMeta(key, { complete: false, url, totalBytes: total });
+      } else buffer = new Uint8Array(total);
       for (;;) {
-        throwIfAborted(signal);
         const { done, value } = await reader.read();
         if (done) break;
-        chunks.push(value);
-        loaded += value.byteLength;
-        emit(onProgress, { key, phase: 'downloading', loaded, total: expected, started });
+        if (offset + value.length > total) throw Error('Invalid download size.');
+        if (writer) {
+          if (writer.write(value, { at: offset }) !== value.length)
+            throw Error('Unable to write model. Check available browser storage.');
+        } else buffer.set(value, offset);
+        offset += value.length;
+        emit(onProgress, { key, phase: 'downloading', loaded: offset, total, started });
       }
-    } catch (err) {
+      if (offset !== total) throw Error('Incomplete download. Retry to continue.');
+      writer?.flush();
+    } catch (e) {
       await reader.cancel().catch(() => {});
-      throw asSMError(err, CODES.E_NETWORK_FAILED, `Download of "${key}" was interrupted.`, { action: 'Check your connection and try again.' });
+      throw e;
+    } finally {
+      writer?.close();
     }
-    const bytes = concat(chunks, loaded);
-    if (expected > 0 && bytes.byteLength < expected * 0.999) {
-      throw new SMError(CODES.E_SIZE_MISMATCH, `Download of "${key}" was truncated.`, { action: 'Check your connection and try again.' });
+    if (writer) {
+      const bytes = await this._readData(key);
+      if (!bytes) throw Error('Unable to load cached weights. Close other heavy apps and try again.');
+      return bytes;
     }
-    if (looksLikeHtml(bytes)) {
-      throw new SMError(CODES.E_HTTP_STATUS, `The server returned a web page instead of model data for "${key}".`, {
-        action: 'The file path is wrong. Check Settings → Model source.',
-      });
-    }
-    return bytes;
+    await this._writeData(key, buffer);
+    return buffer;
   }
 
   async _readData(key) {
     if (this.backend === BACKEND.OPFS) {
       try {
         const h = await this._dir.getFileHandle(enc(key));
-        return new Uint8Array(await (await h.getFile()).arrayBuffer());
+        const file = await h.getFile();
+        const info = await this._readMeta(key);
+        if (info && file.size !== info.totalBytes) return null;
+        const bytes = new Uint8Array(file.size);
+        const block = 4 * 1024 * 1024;
+        for (let i = 0; i < file.size; i += block) {
+          const chunk = await file.slice(i, i + block).arrayBuffer();
+          bytes.set(new Uint8Array(chunk), i);
+        }
+        return bytes;
       } catch {
         return null;
       }
@@ -321,17 +312,6 @@ export class WeightCache {
     return this._mem.get(key) ?? null;
   }
 
-  async _dataLength(key) {
-    if (this.backend === BACKEND.OPFS) {
-      try {
-        return (await (await this._dir.getFileHandle(enc(key))).getFile()).size;
-      } catch {
-        return 0;
-      }
-    }
-    return (await this._readData(key))?.byteLength ?? 0;
-  }
-
   async _writeData(key, bytes) {
     if (this.backend === BACKEND.OPFS) {
       const h = await this._dir.getFileHandle(enc(key), { create: true });
@@ -341,7 +321,12 @@ export class WeightCache {
       return;
     }
     if (this.backend === BACKEND.CACHE) {
-      await this._cache.put(cacheUrl(key), new Response(bytes, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } }));
+      await this._cache.put(
+        cacheUrl(key),
+        new Response(bytes, {
+          headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) },
+        }),
+      );
       return;
     }
     this._mem.set(key, bytes);
@@ -373,7 +358,10 @@ export class WeightCache {
         return;
       }
       if (this.backend === BACKEND.CACHE) {
-        await this._cache.put(cacheUrl(key + META), new Response(JSON.stringify(meta), { headers: { 'content-type': 'application/json' } }));
+        await this._cache.put(
+          cacheUrl(key + META),
+          new Response(JSON.stringify(meta), { headers: { 'content-type': 'application/json' } }),
+        );
         return;
       }
       this._mem.set(key + META, meta);
@@ -389,18 +377,14 @@ function emit(onProgress, { key, phase, loaded, total, started }) {
   const bps = loaded / elapsed;
   const remaining = Math.max(0, (total || 0) - loaded);
   onProgress({
-    key, phase, loaded, total: total || null,
+    key,
+    phase,
+    loaded,
+    total: total || null,
     fraction: total > 0 ? Math.min(1, loaded / total) : null,
     bytesPerSecond: bps,
     etaSeconds: bps > 0 && total > 0 ? remaining / bps : null,
   });
-}
-
-function concat(chunks, total) {
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
-  return out;
 }
 
 function looksLikeHtml(bytes) {

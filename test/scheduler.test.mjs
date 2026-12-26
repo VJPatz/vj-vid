@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  scaledLinearAlphasCumprod, initNoiseSigma, epsilonToSample, addNoise, nchwToRgba,
+  scaledLinearAlphasCumprod,
+  initNoiseSigma,
+  epsilonToSample,
+  addNoise,
+  nchwToRgba,
 } from '../src/engine/scheduler.js';
 
 test('scaled_linear alphas_cumprod matches diffusers reference shape', () => {
@@ -23,7 +27,8 @@ test('epsilonToSample inverts addNoise (round trip)', () => {
   const noise = Float32Array.from([0.1, 0.9, -0.4, 0.5, -0.2]);
   const xt = addNoise(x0, noise, a);
   const recovered = epsilonToSample(xt, noise, a);
-  for (let i = 0; i < x0.length; i += 1) assert.ok(Math.abs(recovered[i] - x0[i]) < 1e-4, `idx ${i}: ${recovered[i]} vs ${x0[i]}`);
+  for (let i = 0; i < x0.length; i += 1)
+    assert.ok(Math.abs(recovered[i] - x0[i]) < 1e-4, `idx ${i}: ${recovered[i]} vs ${x0[i]}`);
 });
 
 test('epsilonToSample rejects bad alpha', () => {

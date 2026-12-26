@@ -25,16 +25,28 @@ export class Rife {
   async fetchAll({ onProgress = null, signal = null } = {}) {
     const [file] = rifeFileList();
     this.bytes = await this.cache.fetchWithCache({
-      urls: file.urls, key: file.key, approxBytes: file.approxBytes, signal,
+      urls:
+        import.meta.env?.MODE === 'pages' ? [new URL('./rife49.onnx', globalThis.vjBase).href] : file.urls,
+      key: file.key,
+      approxBytes: file.approxBytes,
+      signal,
       onProgress: onProgress ? (p) => onProgress({ ...p, file: file.name }) : null,
     });
   }
 
   async with(fn) {
-    if (!this.bytes) throw new SMError(CODES.E_INTERNAL, 'RIFE model was not loaded.', { action: 'Reload and try again.' });
-    const { session } = await createSession({ bytes: this.bytes, label: 'rife', preferWebgpu: true, freeDimensionOverrides: {} });
+    if (!this.bytes)
+      throw new SMError(CODES.E_INTERNAL, 'RIFE model was not loaded.', { action: 'Reload and try again.' });
+    const runtime = await createSession({
+      bytes: this.bytes,
+      label: 'rife',
+      preferWebgpu: true,
+      freeDimensionOverrides: {},
+    });
+    const { session } = runtime;
+    this.bytes = null;
     try {
-      return await fn(session);
+      return await fn(session, runtime);
     } finally {
       await releaseSession(session, 'rife');
     }
@@ -74,11 +86,29 @@ export class Rife {
   /** Interpolate one frame between two RGBA keyframes at timestep t (0=A, 1=B). */
   async interpolate(session, rgbaA, rgbaB, t, width = RIFE.imageSize, height = RIFE.imageSize) {
     const ort = await import('onnxruntime-web/webgpu');
-    const img0 = new ort.Tensor('float32', Rife.rgbaToPlanarRgb01(rgbaA, width, height), [1, 3, height, width]);
-    const img1 = new ort.Tensor('float32', Rife.rgbaToPlanarRgb01(rgbaB, width, height), [1, 3, height, width]);
+    if (this.lastA !== rgbaA || this.lastB !== rgbaB) {
+      this.lastA = rgbaA;
+      this.lastB = rgbaB;
+      this.img0 = new ort.Tensor('float32', Rife.rgbaToPlanarRgb01(rgbaA, width, height), [
+        1,
+        3,
+        height,
+        width,
+      ]);
+      this.img1 = new ort.Tensor('float32', Rife.rgbaToPlanarRgb01(rgbaB, width, height), [
+        1,
+        3,
+        height,
+        width,
+      ]);
+    }
+    const { img0, img1 } = this;
     const timestep = new ort.Tensor('float32', Float32Array.of(t), [1]);
     const out = await session.run({ img0, img1, timestep });
     const key = session.outputNames?.[0] ?? 'output'; // output name not standardized across exports
-    return Rife.planarRgb01ToRgba(out[key].data, width, height);
+    const pixels = out[key].data;
+    if (pixels.length !== width * height * 3 || !pixels.every(Number.isFinite))
+      throw Error('RIFE returned an invalid frame. Try a dissolve.');
+    return Rife.planarRgb01ToRgba(pixels, width, height);
   }
 }

@@ -1,17 +1,250 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="color-scheme" content="dark light" />
-  <title>vj_vid — Text to Image and Video</title>
-  <meta name="description" content="Generate images and short videos from a text prompt entirely on your device. No server, no API. Works offline after the first run." />
-  <link rel="stylesheet" href="/src/styles/app.css" />
-</head>
-<body>
-  <div id="app" data-boot="pending">
-    <noscript>vj_vid needs JavaScript and WebGPU. Use a current desktop Chrome or Edge.</noscript>
-  </div>
-  <script type="module" src="/src/main.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101014" />
+    <meta name="referrer" content="no-referrer" />
+    <style>
+      html:not(.booted) body > :not(#startup),
+      html.booted #startup {
+        display: none !important;
+      }
+      html:not(.booted) {
+        background: #101014;
+        color: #eeeef4;
+      }
+      #startup {
+        font:
+          16px/1.65 system-ui,
+          sans-serif;
+        margin: 12vh auto;
+        max-width: 34rem;
+        padding: 2rem;
+        color: #ccc9da;
+      }
+      #startup strong,
+      #startup code {
+        color: #c7b2ff;
+      }
+      #startup h1 {
+        font:
+          600 1.6rem system-ui,
+          sans-serif;
+        color: white;
+      }
+    </style>
+    <title>vj-vid · Shot studio</title>
+    <meta
+      name="description"
+      content="Interpolate two images locally in your browser. Inspect the middle frame and save a PNG or short clip."
+    />
+    <link rel="icon" href="./mark.svg" />
+    <link rel="stylesheet" href="/src/styles/app.css" />
+  </head>
+  <body>
+    <section id="startup" role="status">
+      <strong>vj-vid</strong>
+      <h1>Opening the studio…</h1>
+      <p>
+        If this message stays visible, check how you opened the project. Double-clicking an HTML file cannot
+        run the studio.
+      </p>
+      <p>
+        <strong>Local</strong> · Extract the ZIP and install Node.js 22 or 24. Open
+        <code>VS Code</code> and run <code>npm ci</code> then <code>npm run dev</code> from the project folder.
+        Visit the URL in your terminal.
+      </p>
+      <p>
+        <strong>GitHub Pages</strong> · Select GitHub Actions as the Pages source and deploy the built
+        <code>dist/</code> folder. Enable JavaScript and reload.
+      </p>
+    </section>
+    <header>
+      <div class="brand"><img src="./mark.svg" alt="" width="35" />vj-vid</div>
+      <nav id="nav" aria-label="Studio" hidden>
+        <button id="image" aria-pressed="true"><i data-icon="Image"></i>Shot</button>
+        <button id="transition" aria-pressed="false"><i data-icon="Layers"></i>Transition</button>
+      </nav>
+      <div class="settings">
+        <span id="device">Checking device</span
+        ><button id="options" title="Models and storage" aria-label="Models and storage">
+          <i data-icon="Settings2"></i>
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="controls">
+        <fieldset id="controls">
+          <div id="pair">
+            <h1>Transition</h1>
+            <p>Fill the gap between two shots of the same scene.</p>
+            <div class="row">
+              <strong>Source images</strong
+              ><button id="reset" class="link"><i data-icon="RotateCcw"></i>Use example</button>
+            </div>
+            <div class="sources">
+              <button id="a" aria-label="Choose start image">
+                <canvas></canvas><span>Start</span><i data-icon="Upload"></i>
+              </button>
+              <button id="swap" title="Swap images" aria-label="Swap images">
+                <i data-icon="ArrowLeftRight"></i>
+              </button>
+              <button id="b" aria-label="Choose end image">
+                <canvas></canvas><span>End</span><i data-icon="Upload"></i>
+              </button>
+            </div>
+            <input type="file" multiple id="file" accept="image/jpeg,image/png,image/webp" hidden />
+            <small id="fileHint">Click or drop to replace · Square crop</small>
+            <strong>Method</strong>
+            <div class="segment">
+              <button id="rife" aria-pressed="true"><i data-icon="ScanLine"></i>RIFE</button
+              ><button id="dissolve" aria-pressed="false"><i data-icon="Layers"></i>Dissolve</button>
+            </div>
+            <p class="hint" id="methodHint"></p>
+            <div class="selects">
+              <label
+                >Duration<select id="duration">
+                  <option value="1">1 second</option>
+                  <option selected value="2">2 seconds</option>
+                  <option value="3">3 seconds</option>
+                </select></label
+              >
+              <label
+                >Output<select id="profile">
+                  <option value="draft">256 px · 8 fps</option>
+                  <option value="standard">512 px · 12 fps</option>
+                </select></label
+              >
+            </div>
+          </div>
+          <div id="still" hidden>
+            <div id="demo" hidden>
+              <h1>Sunrise flight</h1>
+              <p>Inspect five illustrated keyframes, then use RIFE to fill in the motion.</p>
+              <strong>2 seconds · 512 px · 12 fps</strong>
+              <p>For your own images, open Transition.</p>
+              <div class="placement">
+                <strong>Start with a prompt</strong>
+                <p>The local research build uses SD-Turbo to generate a still and four related frames. Requires WebGPU and a 2.10 GB model download.</p>
+                <a id="repo" hidden>Get the local studio ↗</a>
+              </div>
+            </div>
+            <div id="creator">
+              <h1>Sketch a shot</h1>
+              <p>Generate a still with SD-Turbo. Save it or develop it into a two-second clip.</p>
+              <label for="prompt">Opening frame</label>
+              <textarea id="prompt" rows="3" maxlength="320">Red hot air balloon above a mountain lake at sunrise, layered pine trees, vintage travel poster</textarea>
+              <div id="direction" hidden>
+                <label for="ending">Final frame · optional</label>
+                <textarea id="ending" rows="2" maxlength="320" placeholder="Describe a small change to the same scene"></textarea>
+                <small>Four variations use the first frame as a guide. Shapes can drift.</small>
+                <div class="row">
+                  <button id="retry" class="link" hidden>Keep first frame</button>
+                  <button id="again" class="link">New shot</button>
+                </div>
+              </div>
+              <small id="research">Local research · WebGPU required</small>
+            </div>
+            <div class="placement" hidden id="assign">
+              <strong>Use selected frame in Transition</strong>
+              <div class="segment">
+                <button id="asA">Set as start</button><button id="asB">Set as end</button>
+              </div>
+              <small id="assigned" role="status"></small>
+            </div>
+          </div>
+        </fieldset>
+        <div class="actions">
+          <div id="idle">
+            <button id="go" class="primary">
+              <span>Preview midpoint</span><i data-icon="ArrowRight"></i>
+            </button>
+            <button id="estimate" class="link"></button>
+          </div>
+          <div id="busy" hidden>
+            <div class="row">
+              <span id="phase" role="status"></span><button id="cancel" class="link">Cancel</button>
+            </div>
+            <progress id="progress" max="1"></progress>
+          </div>
+          <p id="error" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="workspace">
+        <div class="row top">
+          <h2 id="title">Preview</h2>
+          <div class="tools">
+            <button id="save" title="Download visible frame" aria-label="Download visible frame">
+              <i data-icon="Download"></i><span>Save PNG</span>
+            </button>
+            <button id="expand" aria-label="Expand preview"><i data-icon="Expand"></i></button>
+          </div>
+        </div>
+        <div id="stage">
+          <canvas id="view" aria-label="Selected frame"></canvas
+          ><video controls loop muted playsinline hidden id="clip"></video><span id="tag"></span>
+        </div>
+        <div id="review">
+          <div id="strip" aria-label="Shot frames"></div>
+          <div id="timeline" aria-label="Inspect frames">
+            <button id="start"><canvas></canvas>Start</button>
+            <button id="mid"><canvas hidden></canvas><i data-icon="Aperture"></i>Middle</button>
+            <button id="end"><canvas></canvas>End</button>
+            <button id="movie" hidden><i data-icon="Play"></i>Clip</button>
+          </div>
+        </div>
+        <div class="status">
+          <span id="info" role="status"></span><span><i data-icon="ShieldCheck"></i>Processed locally</span>
+        </div>
+      </section>
+    </main>
+    <dialog id="settings">
+      <div class="row">
+        <h2>Models &amp; storage</h2>
+        <button id="close" aria-label="Close"><i data-icon="X"></i></button>
+      </div>
+      <p id="privacy">
+        Files and prompts stay in this tab. Model requests go to Hugging Face. Closing the tab clears your
+        work.
+      </p>
+      <h3>Transition</h3>
+      <p>
+        RIFE estimates motion between two images. Distant subjects or large changes can warp. Dissolve blends
+        colors without a model. Use JPG, PNG or WebP up to 20 MiB and 16 MP per image.
+      </p>
+      <div id="sdInfo" hidden>
+        <h3>Image · Local research</h3>
+        <p>
+          SD-Turbo encodes your prompt, generates a latent image and decodes it into pixels. Requires WebGPU
+          and enough free memory.
+          <a href="./licenses/SD-Turbo.txt" target="_blank" rel="noopener">Research license</a>
+        </p>
+        <label
+          >Text encoder<select id="encoder">
+            <option value="lite">Compact · 266 MB</option>
+            <option value="full">Original · 681 MB</option>
+          </select></label
+        >
+      </div>
+      <h3>Working data</h3>
+      <p id="memory"></p>
+      <h3>Model files</h3>
+      <div id="inventory"></div>
+      <p>
+        Allow about 20 MB extra for runtime and tokenizer files. Cached weights are read and verified on each
+        run. Browsers may evict them.
+      </p>
+      <div class="row">
+        <button id="clear">Clear model cache</button
+        ><a href="./NOTICE.txt" target="_blank" rel="noopener">Licenses</a>
+      </div>
+      <small id="message" role="status"></small>
+    </dialog>
+    <dialog id="large">
+      <button id="shrink" aria-label="Close expanded preview"><i data-icon="X"></i></button>
+      <div id="enlarged"></div>
+    </dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
 </html>

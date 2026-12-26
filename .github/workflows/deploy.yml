@@ -1,24 +1,12 @@
-name: Deploy to GitHub Pages
-
-# Weights are NOT in this repo (see docs/BUILD_LOG.md) — they're hosted on
-# HuggingFace Hub and fetched at runtime via registry.js's baseUrl. This
-# workflow only builds and deploys the static app shell (code, no ~2.5GB of
-# model weights, so this runs in seconds not minutes).
-
+name: Verify and deploy studio
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
-
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,18 +14,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run verify
-      - run: npm run build
+      - run: npm run build:pages
+        env:
+          VITE_REPOSITORY: ${{ github.repository }}
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: dist
-
   deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -19,17 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-NOTE ON MODEL WEIGHTS. This MIT license covers the vj_vid application code
-only. The AI models it downloads at runtime are distributed under their own
-licenses, which are NOT covered by the above:
-
-- SD-Turbo (Stability AI) — Stability AI Non-Commercial Research Community
-  License, not permissive for commercial use.
-  https://huggingface.co/stabilityai/sd-turbo/blob/main/LICENSE
-- RIFE v4.9 (edgetools/rife) — MIT.
-  https://huggingface.co/edgetools/rife/blob/main/LICENSE
-
-You are responsible for complying with these licenses when you run the app.
